@@ -1,60 +1,64 @@
-import { gateway, streamText, isLoopFinished, convertToModelMessages } from 'ai';
+import { gateway, streamText, tool, isLoopFinished } from 'ai';
 import type { TextStreamPart, ToolSet } from 'ai';
+import type { ModelMessage, AssistantModelMessage } from '@ai-sdk/provider-utils';
 import { openai } from '@ai-sdk/openai';
 import { anthropic } from '@ai-sdk/anthropic';
 import { google } from '@ai-sdk/google';
 import { xai } from '@ai-sdk/xai';
-import type { DialogueConfig, DialogueResult, DialogueMessage } from './types.ts';
+import { z } from 'zod';
+import type { DialogueConfig, DialogueResult } from './types.ts';
 import { displayStreamPart, formatTurnHeader } from './display.ts';
 
-function createSystemMessage(systemPrompt: string): DialogueMessage {
-  return {
-    id: crypto.randomUUID(),
-    role: 'system',
-    parts: [{ type: 'text', text: systemPrompt }],
-  };
+// A single turn in the dialogue, storing the full structured response.
+interface Turn {
+  generatedBy: 'model1' | 'model2';
+  responseMessages: ModelMessage[]; // full content (reasoning, tools, text)
+  text: string; // extracted text for display and for user-role messages
 }
 
-// Transform messages so each model sees the conversation from its own perspective:
-// its own previous outputs stay as "assistant", the other model's outputs become "user".
-function transformMessagesForModel(
-  messages: DialogueMessage[],
+const endConversationTool = tool({
+  description: 'End this conversation. The conversation will terminate after your current turn.',
+  inputSchema: z.object({
+    reason: z.string().optional().describe('Brief reason for ending the conversation'),
+  }),
+  execute: async ({ reason }) => ({ ended: true, reason: reason ?? undefined }),
+});
+
+// Build the message array for a specific model's perspective.
+// Own previous turns: full assistant messages (reasoning, tool calls, results preserved).
+// Other model's turns: text-only user messages (like hearing what someone said, not how they thought).
+function buildMessagesForModel(
+  turns: Turn[],
+  systemPrompt: string | undefined,
   forModel: 'model1' | 'model2',
-): DialogueMessage[] {
-  const transformed = messages.map((msg) => {
-    if (msg.role === 'system') return msg;
+): ModelMessage[] {
+  const messages: ModelMessage[] = [];
 
-    if (msg.role === 'assistant' && msg.metadata?.generatedBy) {
-      const role = msg.metadata.generatedBy === forModel ? 'assistant' : 'user';
-      const flipped = { ...msg, role } as DialogueMessage;
+  if (systemPrompt) {
+    messages.push({ role: 'system', content: systemPrompt });
+  }
 
-      // The API rejects empty user messages. A model may produce only reasoning
-      // or tool calls with no text — use "..." to preserve alternation.
-      if (role === 'user') {
-        const text = flipped.parts?.find((p) => p.type === 'text');
-        if (!text || !('text' in text) || !text.text) {
-          return { ...flipped, parts: [{ type: 'text' as const, text: ' ' }] };
-        }
-      }
-
-      return flipped;
+  for (const turn of turns) {
+    if (turn.generatedBy === forModel) {
+      // Own turn: include full response (reasoning, tool calls, results, text)
+      messages.push(...turn.responseMessages);
+    } else {
+      // Other model's turn: just the text as a user message
+      messages.push({ role: 'user', content: turn.text || ' ' });
     }
-
-    return msg;
-  });
+  }
 
   // If the first non-system message is assistant, inject a dummy user message
   // so the API sees the required user->assistant alternation.
-  const firstNonSystem = transformed.findIndex((m) => m.role !== 'system');
-  if (firstNonSystem !== -1 && transformed[firstNonSystem].role === 'assistant') {
-    transformed.splice(firstNonSystem, 0, {
-      id: 'dummy-user-message',
+  const firstNonSystem = messages.findIndex((m) => m.role !== 'system');
+  if (firstNonSystem !== -1 && messages[firstNonSystem].role === 'assistant') {
+    messages.splice(firstNonSystem, 0, {
       role: 'user',
-      parts: [{ type: 'text', text: '[Please initiate the conversation]' }],
+      content: '[Please initiate the conversation]',
     });
   }
 
-  return transformed;
+  return messages;
 }
 
 // Anthropic 4.6+ models use adaptive thinking (no budget needed).
@@ -118,53 +122,68 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }
 
+interface GenerateResult {
+  text: string;
+  responseMessages: ModelMessage[];
+  ended: boolean;
+  endReason?: string;
+}
+
 async function generateResponse(
   modelId: string,
-  messages: DialogueMessage[],
+  turns: Turn[],
   whichModel: 'model1' | 'model2',
   config: DialogueConfig,
   abortSignal?: AbortSignal,
-): Promise<string> {
-  const transformedMessages = transformMessagesForModel(messages, whichModel);
-  const modelMessages = await convertToModelMessages(transformedMessages);
+): Promise<GenerateResult> {
+  const messages = buildMessagesForModel(turns, config.systemPrompt, whichModel);
 
-  const tools = config.enableTools ? getTools(modelId) : undefined;
+  const providerTools = config.enableTools ? getTools(modelId) : undefined;
+  const tools = { ...providerTools, end_conversation: endConversationTool };
 
   const result = streamText({
     model: gateway(modelId),
-    messages: modelMessages,
-    ...(tools && { tools, stopWhen: isLoopFinished() }),
+    messages,
+    tools,
+    stopWhen: isLoopFinished(),
     providerOptions: getProviderOptions(modelId, config.enableReasoning),
     abortSignal,
   });
 
+  let ended = false;
+  let endReason: string | undefined;
   let previousPartType: TextStreamPart<ToolSet>['type'] | 'none' = 'none';
   for await (const chunk of result.fullStream) {
     displayStreamPart(chunk, previousPartType, config.debug);
     previousPartType = chunk.type;
+
+    if (chunk.type === 'tool-call' && chunk.toolName === 'end_conversation') {
+      ended = true;
+      endReason = (chunk.input as Record<string, unknown>)?.reason as string | undefined;
+    }
   }
 
-  return result.text;
+  const text = await result.text;
+  const response = await result.response;
+  return { text, responseMessages: response.messages, ended, endReason };
 }
 
 export async function runDialogue(
   config: DialogueConfig,
   abortSignal?: AbortSignal,
 ): Promise<DialogueResult> {
-  const messages: DialogueMessage[] = [];
+  const turns: Turn[] = [];
   let completedTurns = 0;
-
-  if (config.systemPrompt) {
-    messages.push(createSystemMessage(config.systemPrompt));
-  }
 
   // Opening message: attributed to model1 but injected directly (no API call)
   if (!abortSignal?.aborted && config.maxTurns > 0) {
-    messages.push({
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      parts: [{ type: 'text', text: config.openingMessage }],
-      metadata: { generatedBy: 'model1' },
+    turns.push({
+      generatedBy: 'model1',
+      responseMessages: [{
+        role: 'assistant',
+        content: config.openingMessage,
+      } as AssistantModelMessage],
+      text: config.openingMessage,
     });
     console.log(formatTurnHeader(config.model1, 1, true));
     console.log(config.openingMessage);
@@ -182,24 +201,30 @@ export async function runDialogue(
     console.log(formatTurnHeader(modelId, completedTurns + 1, !isModel2Turn));
 
     try {
-      const response = await generateResponse(modelId, messages, whichModel, config, abortSignal);
+      const { text, responseMessages, ended, endReason: modelReason } = await generateResponse(
+        modelId, turns, whichModel, config, abortSignal,
+      );
 
-      messages.push({
-        id: crypto.randomUUID(),
-        role: 'assistant',
-        parts: [{ type: 'text', text: response }],
-        metadata: { generatedBy: whichModel },
-      });
+      turns.push({ generatedBy: whichModel, responseMessages, text });
       completedTurns++;
+
+      if (ended) {
+        return {
+          completedTurns,
+          endReason: 'model_ended',
+          endedBy: modelId,
+          modelEndReason: modelReason,
+        };
+      }
     } catch (error) {
       if (isAbortError(error) || abortSignal?.aborted) break;
 
       const message = error instanceof Error ? error.message : String(error);
       console.error(`\nError during ${modelId} turn: ${message}`);
-      return { messages, completedTurns, endReason: 'error' };
+      return { completedTurns, endReason: 'error' };
     }
   }
 
   const endReason = abortSignal?.aborted ? 'interrupted' : 'completed';
-  return { messages, completedTurns, endReason };
+  return { completedTurns, endReason };
 }

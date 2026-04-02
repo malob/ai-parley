@@ -34,7 +34,7 @@ async function main(): Promise<void> {
 
   const startTime = Date.now();
   const result = await runDialogue(config, abortController.signal);
-  displaySummary(result.completedTurns, Date.now() - startTime, result.endReason);
+  displaySummary(result.completedTurns, Date.now() - startTime, result.endReason, result.endedBy);
 }
 
 main().catch((error) => {

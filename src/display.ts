@@ -32,7 +32,8 @@ export function displayHeader(model1: string, model2: string, maxTurns: number):
 export function displaySummary(
   completedTurns: number,
   duration: number,
-  endReason: 'completed' | 'interrupted' | 'error',
+  endReason: 'completed' | 'interrupted' | 'error' | 'model_ended',
+  endedBy?: string,
 ): void {
   console.log(chalk.gray('\n' + '-'.repeat(60)));
   console.log('\n' + chalk.bold('Summary:'));
@@ -40,9 +41,10 @@ export function displaySummary(
   console.log(`  Duration: ${(duration / 1000).toFixed(1)}s`);
 
   const statusMap = {
-    completed: chalk.green('Completed'),
+    completed: chalk.green('Completed (turn limit)'),
     interrupted: chalk.yellow('Interrupted'),
     error: chalk.red('Failed'),
+    model_ended: chalk.cyan(`Ended by ${endedBy ?? 'model'}`),
   } as const;
   console.log(`  Status: ${statusMap[endReason]}`);
 }
@@ -83,6 +85,14 @@ export function displayStreamPart(
 
     case 'tool-call': {
       const input = part.input as Record<string, unknown>;
+      if (part.toolName === 'end_conversation') {
+        const reason = input?.reason as string | undefined;
+        const label = reason
+          ? chalk.yellow(`[Ending conversation: ${reason}]`)
+          : chalk.yellow('[Ending conversation]');
+        console.log(`\n  ${label}`);
+        break;
+      }
       const searchTools = ['web_search', 'google_search', 'x_search', 'perplexity_search'];
       let label: string;
       if (searchTools.includes(part.toolName)) {
@@ -97,6 +107,7 @@ export function displayStreamPart(
     }
 
     case 'tool-result':
+      if (part.toolName === 'end_conversation') break;
       console.log(`  ${chalk.green(`Done: ${part.toolName}`)}`);
       console.log();
       break;
