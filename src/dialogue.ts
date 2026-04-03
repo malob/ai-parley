@@ -75,7 +75,17 @@ const OPENAI_REASONING = { openai: { store: false, reasoningEffort: 'high', reas
 const ANTHROPIC_ADAPTIVE = { anthropic: { thinking: { type: 'adaptive' } } };
 const ANTHROPIC_ENABLED = { anthropic: { thinking: { type: 'enabled', budgetTokens: 32000 } } };
 const GOOGLE_THINKING = { google: { thinkingConfig: { thinkingLevel: 'high', includeThoughts: true } } };
-const XAI_REASONING = { xai: { reasoningEffort: 'high' } };
+
+
+// For xAI models with explicit reasoning/non-reasoning variants,
+// swap the model ID to match the --reasoning flag.
+function resolveXaiModelId(modelId: string, enableReasoning: boolean): string {
+  if (!modelId.startsWith('xai/')) return modelId;
+  if (enableReasoning) {
+    return modelId.replace('-non-reasoning', '-reasoning');
+  }
+  return modelId;
+}
 
 function getProviderOptions(modelId: string, enableReasoning: boolean) {
   // OpenAI: always disable storage, add reasoning if requested
@@ -87,7 +97,9 @@ function getProviderOptions(modelId: string, enableReasoning: boolean) {
   if (modelId.startsWith('anthropic/'))
     return isAdaptiveAnthropicModel(modelId) ? ANTHROPIC_ADAPTIVE : ANTHROPIC_ENABLED;
   if (modelId.startsWith('google/')) return GOOGLE_THINKING;
-  if (modelId.startsWith('xai/')) return XAI_REASONING;
+  // xAI: reasoning is controlled by model ID variants (-reasoning/-non-reasoning),
+  // not provider options. reasoningEffort causes 400s through the gateway.
+  // Model ID swapping is handled by resolveXaiModelId() in generateResponse.
   return undefined;
 }
 
@@ -136,17 +148,18 @@ async function generateResponse(
   config: DialogueConfig,
   abortSignal?: AbortSignal,
 ): Promise<GenerateResult> {
+  const resolvedModelId = resolveXaiModelId(modelId, config.enableReasoning);
   const messages = buildMessagesForModel(turns, config.systemPrompt, whichModel);
 
   const providerTools = config.enableTools ? getTools(modelId) : undefined;
   const tools = { ...providerTools, end_conversation: endConversationTool };
 
   const result = streamText({
-    model: gateway(modelId),
+    model: gateway(resolvedModelId),
     messages,
     tools,
     stopWhen: isLoopFinished(),
-    providerOptions: getProviderOptions(modelId, config.enableReasoning),
+    providerOptions: getProviderOptions(resolvedModelId, config.enableReasoning),
     abortSignal,
   });
 
