@@ -33,7 +33,7 @@ export function parseArguments(argv: string[]): DialogueConfig {
     .option('--turns <number>', 'Maximum number of turns in the dialogue', '10')
     .option(
       '--system <prompt>',
-      'System prompt for both models',
+      'System prompt for both models (pass "" for no system prompt)',
       'You are in dialogue with another language model.',
     )
     .option('--no-tools', 'Disable tool usage (web search) for all models')
@@ -68,7 +68,7 @@ export function parseArguments(argv: string[]): DialogueConfig {
     model2: opts.model2,
     openingMessage: opts.opening,
     maxTurns,
-    systemPrompt: opts.system,
+    systemPrompt: opts.system || undefined,
     enableTools: opts.tools,
     enableEndTool: opts.endTool,
     enableReasoning: Boolean(opts.reasoning) || effort !== undefined,
