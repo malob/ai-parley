@@ -1,5 +1,6 @@
 import { Command } from 'commander';
-import type { DialogueConfig } from './types.ts';
+import { EFFORT_LEVELS } from './types.ts';
+import type { DialogueConfig, EffortLevel } from './types.ts';
 
 function validateModelId(id: string, flag: string): void {
   if (!id.includes('/')) {
@@ -37,7 +38,11 @@ export function parseArguments(argv: string[]): DialogueConfig {
     )
     .option('--no-tools', 'Disable tool usage (web search) for all models')
     .option('--no-end-tool', 'Disable the end_conversation tool (models cannot end the dialogue)')
-    .option('--reasoning', 'Enable reasoning for models that support it')
+    .option('--reasoning', 'Enable reasoning for models that support it (effort: high)')
+    .option(
+      '--effort <level>',
+      `Reasoning effort: ${EFFORT_LEVELS.join(' | ')} (implies --reasoning)`,
+    )
     .option('--debug', 'Enable debug logging to show all stream event types');
 
   program.parse(argv);
@@ -51,6 +56,13 @@ export function parseArguments(argv: string[]): DialogueConfig {
     program.error(`Invalid --turns value: "${opts.turns}" (must be a positive integer)`);
   }
 
+  const effort = opts.effort as EffortLevel | undefined;
+  if (effort !== undefined && !EFFORT_LEVELS.includes(effort)) {
+    program.error(
+      `Invalid --effort value: "${opts.effort}" (must be one of: ${EFFORT_LEVELS.join(', ')})`,
+    );
+  }
+
   return {
     model1: opts.model1,
     model2: opts.model2,
@@ -59,7 +71,8 @@ export function parseArguments(argv: string[]): DialogueConfig {
     systemPrompt: opts.system,
     enableTools: opts.tools,
     enableEndTool: opts.endTool,
-    enableReasoning: opts.reasoning || false,
+    enableReasoning: Boolean(opts.reasoning) || effort !== undefined,
+    effort: effort ?? 'high',
     debug: opts.debug || false,
   };
 }

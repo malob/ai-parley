@@ -5,7 +5,7 @@ import { anthropic } from '@ai-sdk/anthropic';
 import { google } from '@ai-sdk/google';
 import { xai } from '@ai-sdk/xai';
 import { z } from 'zod';
-import type { DialogueConfig, DialogueResult } from './types.ts';
+import type { DialogueConfig, DialogueResult, EffortLevel } from './types.ts';
 import { displayStreamPart, formatTurnHeader } from './display.ts';
 
 // A single turn in the dialogue, storing the full structured response.
@@ -49,12 +49,37 @@ function buildMessagesForModel(turns: Turn[], forModel: 'model1' | 'model2'): Mo
   return messages;
 }
 
+type ProviderOptions = NonNullable<Parameters<typeof streamText>[0]['providerOptions']>;
+
+// Everything provider-specific lives in this registry. Unknown providers and
+// unknown models get no special handling, which is forward-correct: new models
+// from these providers work with the registry defaults.
+interface ProviderSpec {
+  // Options always sent for this provider (reasoning or not).
+  baseOptions?: ProviderOptions;
+  // Options when reasoning is requested, given the bare model name (no
+  // provider prefix) and the unified effort level. Return undefined for
+  // models that don't support reasoning.
+  reasoningOptions?: (model: string, effort: EffortLevel) => ProviderOptions | undefined;
+  // Native provider tools — executed by the provider's API, so the model
+  // sees the results and synthesizes them into its response.
+  tools?: ToolSet;
+  // Rewrite the full model ID based on the reasoning flag (e.g. xAI variants).
+  resolveModelId?: (modelId: string, enableReasoning: boolean) => string;
+}
+
+// Each provider exposes a different effort vocabulary, so the unified scale
+// clamps 'max' to the highest level that's safe across that provider's models.
+// (Anthropic adaptive models accept 'max' directly; OpenAI's 'xhigh' and
+// nothing above 'high' on Google are model-gated, so both clamp to 'high'.)
+const OPENAI_EFFORT: Record<EffortLevel, string> = { low: 'low', medium: 'medium', high: 'high', max: 'high' };
+const GOOGLE_EFFORT: Record<EffortLevel, string> = { low: 'low', medium: 'medium', high: 'high', max: 'high' };
+
 // Anthropic thinking support varies by model generation (exact gateway model names):
 // - 3.x haiku: no thinking support at all
 // - 4.0–4.5 (incl. haiku-4.5): extended thinking with an explicit token budget
 // - 4.6 and later (incl. fable): adaptive thinking; from 4.7 on, reasoning text
 //   is omitted from the stream unless display: 'summarized' is requested
-// Unknown/future models default to the adaptive config.
 const ANTHROPIC_NO_THINKING_MODELS = new Set(['claude-3-haiku', 'claude-3.5-haiku']);
 const ANTHROPIC_BUDGET_MODELS = new Set([
   'claude-opus-4',
@@ -65,72 +90,63 @@ const ANTHROPIC_BUDGET_MODELS = new Set([
   'claude-haiku-4.5',
 ]);
 
-const OPENAI_BASE = { openai: { store: false } };
-const OPENAI_REASONING = { openai: { store: false, reasoningEffort: 'high', reasoningSummary: 'detailed' } };
-const ANTHROPIC_ADAPTIVE = {
-  anthropic: { thinking: { type: 'adaptive', display: 'summarized' }, effort: 'high' },
-};
-const ANTHROPIC_ENABLED = { anthropic: { thinking: { type: 'enabled', budgetTokens: 32000 } } };
-const GOOGLE_THINKING = { google: { thinkingConfig: { thinkingLevel: 'high', includeThoughts: true } } };
-
-function anthropicReasoningOptions(modelId: string) {
-  const model = modelId.replace('anthropic/', '');
-  if (ANTHROPIC_NO_THINKING_MODELS.has(model)) return undefined;
-  if (ANTHROPIC_BUDGET_MODELS.has(model)) return ANTHROPIC_ENABLED;
-  return ANTHROPIC_ADAPTIVE;
-}
-
-
-// For xAI models with explicit reasoning/non-reasoning variants,
-// swap the model ID to match the --reasoning flag.
-function resolveXaiModelId(modelId: string, enableReasoning: boolean): string {
-  if (!modelId.startsWith('xai/')) return modelId;
-  if (enableReasoning) {
-    return modelId.replace('-non-reasoning', '-reasoning');
-  }
-  return modelId;
-}
-
-function getProviderOptions(modelId: string, enableReasoning: boolean) {
-  // OpenAI: always disable storage, add reasoning if requested
-  if (modelId.startsWith('openai/'))
-    return enableReasoning ? OPENAI_REASONING : OPENAI_BASE;
-
-  if (!enableReasoning) return undefined;
-
-  if (modelId.startsWith('anthropic/')) return anthropicReasoningOptions(modelId);
-  if (modelId.startsWith('google/')) return GOOGLE_THINKING;
-  // xAI: reasoning is controlled by model ID variants (-reasoning/-non-reasoning),
-  // not provider options. reasoningEffort causes 400s through the gateway.
-  // Model ID swapping is handled by resolveXaiModelId() in generateResponse.
-  return undefined;
-}
-
-// Native provider tools — executed by the provider's API, so the model
-// sees the results and synthesizes them into its response.
-function getTools(modelId: string): Record<string, any> | undefined {
-  if (modelId.startsWith('openai/')) {
-    return { web_search: openai.tools.webSearch({}) };
-  }
-  if (modelId.startsWith('anthropic/')) {
-    return {
+const PROVIDERS: Record<string, ProviderSpec> = {
+  openai: {
+    baseOptions: { openai: { store: false } },
+    reasoningOptions: (_model, effort) => ({
+      openai: {
+        store: false,
+        reasoningEffort: OPENAI_EFFORT[effort],
+        reasoningSummary: 'detailed',
+      },
+    }),
+    tools: { web_search: openai.tools.webSearch({}) },
+  },
+  anthropic: {
+    reasoningOptions: (model, effort) => {
+      if (ANTHROPIC_NO_THINKING_MODELS.has(model)) return undefined;
+      if (ANTHROPIC_BUDGET_MODELS.has(model)) {
+        return { anthropic: { thinking: { type: 'enabled', budgetTokens: 32000 } } };
+      }
+      return {
+        anthropic: { thinking: { type: 'adaptive', display: 'summarized' }, effort },
+      };
+    },
+    tools: {
       web_search: anthropic.tools.webSearch_20260209({}),
       web_fetch: anthropic.tools.webFetch_20260209({}),
-    };
-  }
-  if (modelId.startsWith('google/')) {
-    return {
+    },
+  },
+  google: {
+    reasoningOptions: (_model, effort) => ({
+      google: {
+        thinkingConfig: { thinkingLevel: GOOGLE_EFFORT[effort], includeThoughts: true },
+      },
+    }),
+    tools: {
       google_search: google.tools.googleSearch({}),
       url_context: google.tools.urlContext({}),
-    };
-  }
-  if (modelId.startsWith('xai/')) {
-    return {
+    },
+  },
+  xai: {
+    // Reasoning is controlled by model ID variants (-reasoning/-non-reasoning),
+    // not provider options — reasoningEffort causes 400s through the gateway.
+    resolveModelId: (modelId, enableReasoning) =>
+      enableReasoning ? modelId.replace('-non-reasoning', '-reasoning') : modelId,
+    tools: {
       web_search: xai.tools.webSearch({}),
       x_search: xai.tools.xSearch({}),
-    };
-  }
-  return undefined;
+    },
+  },
+};
+
+function getProviderOptions(
+  spec: ProviderSpec | undefined,
+  model: string,
+  config: DialogueConfig,
+): ProviderOptions | undefined {
+  if (!config.enableReasoning) return spec?.baseOptions;
+  return spec?.reasoningOptions?.(model, config.effort) ?? spec?.baseOptions;
 }
 
 function isAbortError(error: unknown): boolean {
@@ -151,12 +167,13 @@ async function generateResponse(
   config: DialogueConfig,
   abortSignal?: AbortSignal,
 ): Promise<GenerateResult> {
-  const resolvedModelId = resolveXaiModelId(modelId, config.enableReasoning);
+  const [provider, model] = modelId.split('/', 2);
+  const spec = PROVIDERS[provider];
+  const resolvedModelId = spec?.resolveModelId?.(modelId, config.enableReasoning) ?? modelId;
   const messages = buildMessagesForModel(turns, whichModel);
 
-  const providerTools = config.enableTools ? getTools(modelId) : undefined;
   const tools = {
-    ...providerTools,
+    ...(config.enableTools ? spec?.tools : undefined),
     ...(config.enableEndTool ? { end_conversation: endConversationTool } : {}),
   };
 
@@ -166,7 +183,7 @@ async function generateResponse(
     messages,
     tools,
     stopWhen: isLoopFinished(),
-    providerOptions: getProviderOptions(resolvedModelId, config.enableReasoning),
+    providerOptions: getProviderOptions(spec, model, config),
     abortSignal,
   });
 

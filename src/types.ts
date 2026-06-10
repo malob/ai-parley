@@ -1,3 +1,6 @@
+export const EFFORT_LEVELS = ['low', 'medium', 'high', 'max'] as const;
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
+
 export interface DialogueConfig {
   model1: string;
   model2: string;
@@ -7,6 +10,7 @@ export interface DialogueConfig {
   enableTools: boolean;
   enableEndTool: boolean;
   enableReasoning: boolean;
+  effort: EffortLevel;
   debug: boolean;
 }
 
