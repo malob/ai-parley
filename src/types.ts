@@ -5,6 +5,7 @@ export interface DialogueConfig {
   maxTurns: number;
   systemPrompt?: string;
   enableTools: boolean;
+  enableEndTool: boolean;
   enableReasoning: boolean;
   debug: boolean;
 }

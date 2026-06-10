@@ -1,6 +1,5 @@
 import { gateway, streamText, tool, isLoopFinished } from 'ai';
-import type { TextStreamPart, ToolSet } from 'ai';
-import type { ModelMessage, AssistantModelMessage } from '@ai-sdk/provider-utils';
+import type { TextStreamPart, ToolSet, ModelMessage, AssistantModelMessage } from 'ai';
 import { openai } from '@ai-sdk/openai';
 import { anthropic } from '@ai-sdk/anthropic';
 import { google } from '@ai-sdk/google';
@@ -27,16 +26,9 @@ const endConversationTool = tool({
 // Build the message array for a specific model's perspective.
 // Own previous turns: full assistant messages (reasoning, tool calls, results preserved).
 // Other model's turns: text-only user messages (like hearing what someone said, not how they thought).
-function buildMessagesForModel(
-  turns: Turn[],
-  systemPrompt: string | undefined,
-  forModel: 'model1' | 'model2',
-): ModelMessage[] {
+// The system prompt is passed via streamText's `system` option, not as a message.
+function buildMessagesForModel(turns: Turn[], forModel: 'model1' | 'model2'): ModelMessage[] {
   const messages: ModelMessage[] = [];
-
-  if (systemPrompt) {
-    messages.push({ role: 'system', content: systemPrompt });
-  }
 
   for (const turn of turns) {
     if (turn.generatedBy === forModel) {
@@ -48,33 +40,45 @@ function buildMessagesForModel(
     }
   }
 
-  // If the first non-system message is assistant, inject a dummy user message
+  // If the first message is assistant, inject a dummy user message
   // so the API sees the required user->assistant alternation.
-  const firstNonSystem = messages.findIndex((m) => m.role !== 'system');
-  if (firstNonSystem !== -1 && messages[firstNonSystem].role === 'assistant') {
-    messages.splice(firstNonSystem, 0, {
-      role: 'user',
-      content: '[Please initiate the conversation]',
-    });
+  if (messages[0]?.role === 'assistant') {
+    messages.unshift({ role: 'user', content: '[Please initiate the conversation]' });
   }
 
   return messages;
 }
 
-// Anthropic 4.6+ models use adaptive thinking (no budget needed).
-// Older models need an explicit budget.
-const ANTHROPIC_4_6_MODELS = ['claude-opus-4-6', 'claude-sonnet-4-6'];
-
-function isAdaptiveAnthropicModel(modelId: string): boolean {
-  const model = modelId.replace('anthropic/', '');
-  return ANTHROPIC_4_6_MODELS.some((m) => model.startsWith(m));
-}
+// Anthropic thinking support varies by model generation (exact gateway model names):
+// - 3.x haiku: no thinking support at all
+// - 4.0–4.5 (incl. haiku-4.5): extended thinking with an explicit token budget
+// - 4.6 and later (incl. fable): adaptive thinking; from 4.7 on, reasoning text
+//   is omitted from the stream unless display: 'summarized' is requested
+// Unknown/future models default to the adaptive config.
+const ANTHROPIC_NO_THINKING_MODELS = new Set(['claude-3-haiku', 'claude-3.5-haiku']);
+const ANTHROPIC_BUDGET_MODELS = new Set([
+  'claude-opus-4',
+  'claude-opus-4.1',
+  'claude-opus-4.5',
+  'claude-sonnet-4',
+  'claude-sonnet-4.5',
+  'claude-haiku-4.5',
+]);
 
 const OPENAI_BASE = { openai: { store: false } };
 const OPENAI_REASONING = { openai: { store: false, reasoningEffort: 'high', reasoningSummary: 'detailed' } };
-const ANTHROPIC_ADAPTIVE = { anthropic: { thinking: { type: 'adaptive' } } };
+const ANTHROPIC_ADAPTIVE = {
+  anthropic: { thinking: { type: 'adaptive', display: 'summarized' }, effort: 'high' },
+};
 const ANTHROPIC_ENABLED = { anthropic: { thinking: { type: 'enabled', budgetTokens: 32000 } } };
 const GOOGLE_THINKING = { google: { thinkingConfig: { thinkingLevel: 'high', includeThoughts: true } } };
+
+function anthropicReasoningOptions(modelId: string) {
+  const model = modelId.replace('anthropic/', '');
+  if (ANTHROPIC_NO_THINKING_MODELS.has(model)) return undefined;
+  if (ANTHROPIC_BUDGET_MODELS.has(model)) return ANTHROPIC_ENABLED;
+  return ANTHROPIC_ADAPTIVE;
+}
 
 
 // For xAI models with explicit reasoning/non-reasoning variants,
@@ -94,8 +98,7 @@ function getProviderOptions(modelId: string, enableReasoning: boolean) {
 
   if (!enableReasoning) return undefined;
 
-  if (modelId.startsWith('anthropic/'))
-    return isAdaptiveAnthropicModel(modelId) ? ANTHROPIC_ADAPTIVE : ANTHROPIC_ENABLED;
+  if (modelId.startsWith('anthropic/')) return anthropicReasoningOptions(modelId);
   if (modelId.startsWith('google/')) return GOOGLE_THINKING;
   // xAI: reasoning is controlled by model ID variants (-reasoning/-non-reasoning),
   // not provider options. reasoningEffort causes 400s through the gateway.
@@ -149,13 +152,17 @@ async function generateResponse(
   abortSignal?: AbortSignal,
 ): Promise<GenerateResult> {
   const resolvedModelId = resolveXaiModelId(modelId, config.enableReasoning);
-  const messages = buildMessagesForModel(turns, config.systemPrompt, whichModel);
+  const messages = buildMessagesForModel(turns, whichModel);
 
   const providerTools = config.enableTools ? getTools(modelId) : undefined;
-  const tools = { ...providerTools, end_conversation: endConversationTool };
+  const tools = {
+    ...providerTools,
+    ...(config.enableEndTool ? { end_conversation: endConversationTool } : {}),
+  };
 
   const result = streamText({
     model: gateway(resolvedModelId),
+    system: config.systemPrompt,
     messages,
     tools,
     stopWhen: isLoopFinished(),
