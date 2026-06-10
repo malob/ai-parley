@@ -1,13 +1,13 @@
 import { Command } from 'commander';
+import packageJson from '../package.json';
 import { EFFORT_LEVELS } from './types.ts';
 import type { DialogueConfig, EffortLevel } from './types.ts';
 
-function validateModelId(id: string, flag: string): void {
+function validateModelId(program: Command, id: string, flag: string): void {
   if (!id.includes('/')) {
-    console.error(
-      `Error: ${flag} must be in "provider/model" format (e.g., "openai/gpt-5.5"), got "${id}"`,
+    program.error(
+      `Invalid ${flag} value: "${id}" (must be in "provider/model" format, e.g. "openai/gpt-5.5")`,
     );
-    process.exit(1);
   }
 }
 
@@ -15,12 +15,12 @@ export function parseArguments(argv: string[]): DialogueConfig {
   const program = new Command();
 
   program
-    .name('llm-dialogue')
+    .name('parley')
     .description(
       'Run a dialogue between two language models.\n\n' +
         'Available models: https://vercel.com/docs/ai-gateway/models-and-providers',
     )
-    .version('1.0.0')
+    .version(packageJson.version)
     .requiredOption(
       '--model1 <model>',
       'First model (format: provider/model, e.g., openai/gpt-5.5)',
@@ -48,8 +48,8 @@ export function parseArguments(argv: string[]): DialogueConfig {
   program.parse(argv);
   const opts = program.opts();
 
-  validateModelId(opts.model1, '--model1');
-  validateModelId(opts.model2, '--model2');
+  validateModelId(program, opts.model1, '--model1');
+  validateModelId(program, opts.model2, '--model2');
 
   const maxTurns = parseInt(opts.turns, 10);
   if (isNaN(maxTurns) || maxTurns < 1) {

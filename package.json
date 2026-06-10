@@ -1,10 +1,10 @@
 {
-  "name": "llm-self-dialogue",
+  "name": "ai-parley",
   "version": "1.0.0",
   "type": "module",
   "main": "src/index.ts",
   "bin": {
-    "llm-dialogue": "./src/index.ts"
+    "parley": "./src/index.ts"
   },
   "scripts": {
     "dev": "bun src/index.ts",
@@ -16,11 +16,16 @@
     "ai",
     "dialogue",
     "conversation",
-    "cli"
+    "cli",
+    "ai-gateway"
   ],
-  "author": "",
+  "author": "Malo Bourgon",
   "license": "MIT",
-  "description": "Terminal application for LLM-to-LLM conversational interactions",
+  "description": "Stage conversations between two LLMs in your terminal, via the Vercel AI Gateway",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/malob/ai-parley.git"
+  },
   "devDependencies": {
     "@types/bun": "^1.3.14",
     "typescript": "^6.0.3"

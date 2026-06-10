@@ -3,3 +3,5 @@ dist/
 .env
 *.txt
 .claude
+.agents/
+skills-lock.json
