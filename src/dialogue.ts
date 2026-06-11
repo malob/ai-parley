@@ -61,9 +61,10 @@ interface ProviderSpec {
   // provider prefix) and the unified effort level. Return undefined for
   // models that don't support reasoning.
   reasoningOptions?: (model: string, effort: EffortLevel) => ProviderOptions | undefined;
-  // Native provider tools — executed by the provider's API, so the model
-  // sees the results and synthesizes them into its response.
-  tools?: ToolSet;
+  // Native provider tools for the given bare model name — executed by the
+  // provider's API, so the model sees the results and synthesizes them into
+  // its response.
+  tools?: (model: string) => ToolSet;
   // Rewrite the full model ID based on the reasoning flag (e.g. xAI variants).
   resolveModelId?: (modelId: string, enableReasoning: boolean) => string;
 }
@@ -100,7 +101,7 @@ const PROVIDERS: Record<string, ProviderSpec> = {
         reasoningSummary: 'detailed',
       },
     }),
-    tools: { web_search: openai.tools.webSearch({}) },
+    tools: () => ({ web_search: openai.tools.webSearch({}) }),
   },
   anthropic: {
     reasoningOptions: (model, effort) => {
@@ -112,9 +113,20 @@ const PROVIDERS: Record<string, ProviderSpec> = {
         anthropic: { thinking: { type: 'adaptive', display: 'summarized' }, effort },
       };
     },
-    tools: {
-      web_search: anthropic.tools.webSearch_20260209({}),
-      web_fetch: anthropic.tools.webFetch_20260209({}),
+    tools: (model) => {
+      // The 20260209 web tools require programmatic tool calling, which
+      // pre-4.6 models reject — they get the era-matched older versions.
+      const legacy =
+        ANTHROPIC_NO_THINKING_MODELS.has(model) || ANTHROPIC_BUDGET_MODELS.has(model);
+      return legacy
+        ? {
+            web_search: anthropic.tools.webSearch_20250305({}),
+            web_fetch: anthropic.tools.webFetch_20250910({}),
+          }
+        : {
+            web_search: anthropic.tools.webSearch_20260209({}),
+            web_fetch: anthropic.tools.webFetch_20260209({}),
+          };
     },
   },
   google: {
@@ -123,20 +135,20 @@ const PROVIDERS: Record<string, ProviderSpec> = {
         thinkingConfig: { thinkingLevel: GOOGLE_EFFORT[effort], includeThoughts: true },
       },
     }),
-    tools: {
+    tools: () => ({
       google_search: google.tools.googleSearch({}),
       url_context: google.tools.urlContext({}),
-    },
+    }),
   },
   xai: {
     // Reasoning is controlled by model ID variants (-reasoning/-non-reasoning),
     // not provider options — reasoningEffort causes 400s through the gateway.
     resolveModelId: (modelId, enableReasoning) =>
       enableReasoning ? modelId.replace('-non-reasoning', '-reasoning') : modelId,
-    tools: {
+    tools: () => ({
       web_search: xai.tools.webSearch({}),
       x_search: xai.tools.xSearch({}),
-    },
+    }),
   },
 };
 
@@ -173,7 +185,7 @@ async function generateResponse(
   const messages = buildMessagesForModel(turns, whichModel);
 
   const tools = {
-    ...(config.enableTools ? spec?.tools : undefined),
+    ...(config.enableTools ? spec?.tools?.(model) : undefined),
     ...(config.enableEndTool ? { end_conversation: endConversationTool } : {}),
   };
 
