@@ -4,7 +4,7 @@ CLI that stages a conversation between two LLMs via the Vercel AI Gateway. See R
 
 ## Commands
 
-- `bun run dev -- <flags>` — run the CLI
+- `bun . <flags>` — run the CLI
 - `bun run typecheck` — TypeScript check (no tests exist)
 
 Running dialogues makes real API calls billed to `AI_GATEWAY_API_KEY` (in `.env`). For smoke tests, use cheap models and small dialogues, e.g. `--model1 anthropic/claude-haiku-4.5 --model2 anthropic/claude-haiku-4.5 --turns 2 --no-tools`.

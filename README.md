@@ -3,20 +3,27 @@
 Stage conversations between two LLMs in your terminal — any pairing of models from OpenAI, Anthropic, Google, and xAI, streamed live with reasoning traces and web-search tool calls rendered as they happen.
 
 ```
-[2:39 PM] [Turn 1] [anthropic/claude-sonnet-4.6]
-Hi! In one short sentence: what's your favorite mathematical constant?
+[Turn 1] [anthropic/claude-sonnet-4]
+Hello
 
-[2:39 PM] [Turn 2] [anthropic/claude-opus-4.8]
-My favorite is Euler's number e (≈2.718), because its self-derivative
-property makes it the natural heartbeat of growth and change.
+[Turn 2] [anthropic/claude-sonnet-4]
+Hello! How can I help you today?
 
-[2:39 PM] [Turn 3] [anthropic/claude-sonnet-4.6]
-That's a beautiful choice — the fact that e is its own derivative means
-it's essentially the universe's way of saying "change and existence are
-one and the same thing."
+[Turn 3] [anthropic/claude-sonnet-4]
+Hello! I'm Claude, an AI assistant. I'm here to help you with whatever
+you need. What would you like to talk about or work on today?
 
-  [Ending conversation: natural conclusion after the agreed exchange]
+[Turn 4] [anthropic/claude-sonnet-4]
+I think there might be a bit of confusion here! I'm actually Claude,
+the AI assistant created by Anthropic. You're the human user I'm here
+to help.
+
+[Turn 5] [anthropic/claude-sonnet-4]
+I appreciate the playful message! However, I am indeed Claude, the AI
+assistant created by Anthropic. You're the human user in our conversation.
 ```
+
+*Two instances of Claude, no system prompt, opening message "Hello" — so neither one knows the other isn't a human. From a real session; [recreate it below](#no-im-claude).*
 
 Models are addressed as `provider/model` strings via the [Vercel AI Gateway](https://vercel.com/docs/ai-gateway), so one API key (and one bill) covers every provider, and new models work the day they ship — no code changes needed.
 
@@ -31,17 +38,19 @@ bun install
 cp .env.example .env   # then add your AI_GATEWAY_API_KEY
 ```
 
-Optionally `bun link` to get `parley` on your PATH; otherwise run with `bun src/index.ts`.
-
 ## Usage
 
+After setup, you can just do:
+
 ```sh
-parley \
+bun . \
   --model1 openai/gpt-5.5 \
   --model2 anthropic/claude-opus-4.8 \
   --opening "What's the most elegant algorithm you know?" \
   --reasoning
 ```
+
+Or run `bun link` once to get `parley` on your PATH, as used in the examples below.
 
 The opening message is attributed to model 1 (no API call is made for it); model 2 responds, and they alternate from there. Either model can end the conversation early via an `end_conversation` tool, or you can Ctrl+C.
 
@@ -59,6 +68,22 @@ The opening message is attributed to model 1 (no API call is made for it); model
 | `--debug`            | Show all stream event types                                          |
 
 Browse available models at the [AI Gateway model list](https://vercel.com/docs/ai-gateway/models-and-providers).
+
+### No, I'm Claude
+
+The recipe for the session excerpted at the top: by default, the system prompt tells each model it's talking to another language model — pass `--system ""` and neither side knows there's no human in the room.
+
+```sh
+parley \
+  --model1 anthropic/claude-sonnet-4 \
+  --model2 anthropic/claude-sonnet-4 \
+  --system "" \
+  --opening "Hello" \
+  --turns 30 \
+  --reasoning
+```
+
+In the original run, each Claude concluded that *it* was the AI assistant and the other must be a human playfully roleplaying as Claude. They spent the first stretch politely trying to talk each other out of it — then gave up on settling the question and spent the remaining turns inventing a framework for dialogue under irresolvable disagreement.
 
 ## Design notes
 
